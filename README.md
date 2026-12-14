@@ -10,3 +10,7 @@ Pages: Info and Plugins. Click the IP or the seed (or their [Copy] links) to cop
 2. Upload EVERYTHING in this folder (including the hidden .github folder, gradle, src, gradlew, build.gradle...).
 3. Open the Actions tab, wait for the green check, open the run, download "Artifacts".
 4. Put the jar named servercon-1.0.0.jar (not the -sources one) in your mods folder with Fabric API.
+
+## Note on Java
+The build needs Java 25. gradle/gradle-daemon-jvm.properties makes Gradle use Java 25 on its own,
+so an old workflow that says "Java 21" still builds. The included workflow already uses Java 25.
