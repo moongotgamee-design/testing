@@ -3,7 +3,9 @@
 A plain black screen with white text. Press the key (default: ` , the backtick key) while in a world or on a server.
 Change it in Options > Controls > Key Binds > Server Console.
 
-Pages: Info and Plugins. Click the IP or the seed (or their [Copy] links) to copy them.
+Pages: Info and Plugins. Click the underlined IP or seed (or their [Copy] links) to copy them.
+Click [more] next to Players online / Opped players to see the names.
+Text size: change TEXT_SCALE at the top of ConsoleScreen.java (0.75 now, 1.0 = normal).
 
 ## Build the jar with GitHub
 1. Make a new repository on github.com.
