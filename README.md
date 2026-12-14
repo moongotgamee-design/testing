@@ -4,7 +4,9 @@ A plain black screen with white text. Press the key (default: ` , the backtick k
 Change it in Options > Controls > Key Binds > Server Console.
 
 Pages: Info and Plugins. Click the underlined IP or seed (or their [Copy] links) to copy them.
-Click [more] next to Players online / Opped players to see the names.
+Click [more] next to Players online / Opped players to see the names (online names are clickable).
+Search bar (top right): click it, type to filter, click a player to open the inspector (ping, gamemode, UUID, position, distance, direction).
+The boot screen plays once per server; click to skip, or use the [Boot] tab to replay it.
 Text size: change TEXT_SCALE at the top of ConsoleScreen.java (0.75 now, 1.0 = normal).
 
 ## Build the jar with GitHub

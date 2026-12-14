@@ -30,6 +30,7 @@ final class Tracker {
 	// ---- per server session
 	private static Object lastLevel;
 	static long joinedAtMs;
+	static boolean bootShown;       // the boot screen plays once per server
 
 	static String seed;             // null = not known (yet)
 	static boolean seedPending;
@@ -69,6 +70,7 @@ final class Tracker {
 
 	private static void resetSession(Minecraft mc) {
 		joinedAtMs = System.currentTimeMillis();
+		bootShown = false;
 		seed = null;
 		seedPending = false;
 		seedFailed = false;
@@ -392,6 +394,124 @@ final class Tracker {
 		}
 		names.sort(String.CASE_INSENSITIVE_ORDER);
 		return names;
+	}
+
+	// ------------------------------------------------------------------ players
+
+	record PlayerRow(String name, Integer ping) {
+	}
+
+	/** Everything the inspector shows. Position fields are null when the player is too far away to be loaded. */
+	record PlayerView(String name, String uuid, Integer ping, String gamemode, double[] pos, Double distance, String direction) {
+	}
+
+	private static Object profileOf(Object info) {
+		Object profile = Refl.call(info, "getProfile");
+		if (profile == null) profile = Refl.call(info, "profile");
+		return profile;
+	}
+
+	private static String nameOf(Object info) {
+		Object profile = profileOf(info);
+		Object name = Refl.call(profile, "name");
+		if (name == null) name = Refl.call(profile, "getName");
+		return name instanceof String s ? s : null;
+	}
+
+	private static String idOf(Object info) {
+		Object profile = profileOf(info);
+		Object id = Refl.call(profile, "id");
+		if (id == null) id = Refl.call(profile, "getId");
+		return id == null ? null : String.valueOf(id);
+	}
+
+	static List<PlayerRow> onlineRows(Minecraft mc) {
+		List<PlayerRow> rows = new ArrayList<>();
+		Collection<?> c = onlineInfos(mc);
+		if (c == null) return rows;
+		for (Object info : c) {
+			String name = nameOf(info);
+			if (name == null) continue;
+			Object ping = Refl.call(info, "getLatency");
+			rows.add(new PlayerRow(name, ping instanceof Integer i ? i : null));
+		}
+		rows.sort((a, b) -> String.CASE_INSENSITIVE_ORDER.compare(a.name(), b.name()));
+		return rows;
+	}
+
+	private static final String[] COMPASS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+
+	/** Looks one player up. Returns null if they are not online (any more). */
+	static PlayerView inspect(Minecraft mc, String name) {
+		Collection<?> infos = onlineInfos(mc);
+		if (infos == null || name == null) return null;
+		Object found = null;
+		for (Object info : infos) {
+			String n = nameOf(info);
+			if (n != null && n.equalsIgnoreCase(name)) {
+				found = info;
+				break;
+			}
+		}
+		if (found == null) return null;
+
+		String realName = nameOf(found);
+		String uuid = idOf(found);
+		Object ping = Refl.call(found, "getLatency");
+		Object gm = Refl.call(found, "getGameMode");
+		String gamemode = gm == null ? null : gm instanceof Enum<?> e ? e.name().toLowerCase(Locale.ROOT) : String.valueOf(gm).toLowerCase(Locale.ROOT);
+
+		double[] pos = null;
+		Double distance = null;
+		String direction = null;
+
+		Object players = Refl.call(mc.level, "players");
+		if (players instanceof List<?> list && uuid != null) {
+			for (Object p : list) {
+				Object id = Refl.call(p, "getUUID");
+				if (id == null || !uuid.equalsIgnoreCase(String.valueOf(id))) continue;
+				Object x = Refl.call(p, "getX");
+				Object y = Refl.call(p, "getY");
+				Object z = Refl.call(p, "getZ");
+				if (x instanceof Double dx && y instanceof Double dy && z instanceof Double dz) {
+					pos = new double[] {dx, dy, dz};
+				}
+				break;
+			}
+		}
+
+		if (pos != null && mc.player != null) {
+			Object mx = Refl.call(mc.player, "getX");
+			Object my = Refl.call(mc.player, "getY");
+			Object mz = Refl.call(mc.player, "getZ");
+			Object yawObj = Refl.call(mc.player, "getYRot");
+			if (mx instanceof Double ax && my instanceof Double ay && mz instanceof Double az) {
+				double dx = pos[0] - ax;
+				double dy = pos[1] - ay;
+				double dz = pos[2] - az;
+				distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+				if (Math.abs(dx) + Math.abs(dz) < 0.5) {
+					direction = "right here";
+				} else {
+					double bearing = Math.toDegrees(Math.atan2(dx, -dz));      // 0 = north, 90 = east
+					bearing = (bearing % 360 + 360) % 360;
+					String compass = COMPASS[(int) Math.round(bearing / 45.0) % 8];
+					direction = compass;
+					if (yawObj instanceof Float yaw) {
+						double facing = ((yaw + 180.0) % 360 + 360) % 360;   // yaw 0 = south
+						double rel = ((bearing - facing + 540) % 360) - 180;  // -180..180, positive = to your right
+						double abs = Math.abs(rel);
+						String where;
+						if (abs < 20) where = "straight ahead";
+						else if (abs > 160) where = "behind you";
+						else where = Math.round(abs) + " degrees to your " + (rel > 0 ? "right" : "left");
+						direction = compass + "  (" + where + ")";
+					}
+				}
+			}
+		}
+
+		return new PlayerView(realName, uuid, ping instanceof Integer i ? i : null, gamemode, pos, distance, direction);
 	}
 
 	static Integer playersMax(Minecraft mc) {

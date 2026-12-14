@@ -9,6 +9,8 @@ import org.lwjgl.glfw.GLFW;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.CharacterEvent;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 
@@ -31,8 +33,12 @@ public final class ConsoleScreen extends Screen {
 	}
 
 	private enum Page {
-		INFO, PLUGINS
+		INFO, PLUGINS, PLAYER
 	}
+
+	private static final int BOOT_LINES = 8;
+	private static final long CHAR_MS = 7;
+	private static final long GAP_MS = 70;
 
 	private final List<Click> clicks = new ArrayList<>();
 	private Page page = Page.INFO;
@@ -44,12 +50,66 @@ public final class ConsoleScreen extends Screen {
 	private int lastMouseX = -1;
 	private int lastMouseY = -1;
 
+	// boot screen
+	private boolean booting;
+	private int bootLine;
+	private long bootLineStart;
+	private final String[] bootText = new String[BOOT_LINES];
+
+	// search bar + player inspector
+	private boolean searchActive = false;
+	private String searchText = "";
+	private String inspectName = null;
+	private final List<Click> overlay = new ArrayList<>();
+	private final int[] searchRect = new int[4];
+
 	public ConsoleScreen() {
 		super(Component.literal("Console"));
 		Minecraft mc = Minecraft.getInstance();
 		if (Tracker.seed == null && !Tracker.seedFailed && !Tracker.seedPending) Tracker.requestSeed(mc);
 		if (Tracker.ops == null && !Tracker.opsFailed && !Tracker.opsPending) Tracker.requestOps(mc);
 		if (!Tracker.pluginsRequested) Tracker.requestPlugins(mc);
+		if (!Tracker.bootShown) {
+			Tracker.bootShown = true;
+			startBoot();
+		}
+	}
+
+	private void startBoot() {
+		booting = true;
+		bootLine = 0;
+		bootLineStart = System.currentTimeMillis();
+		for (int i = 0; i < BOOT_LINES; i++) bootText[i] = null;
+	}
+
+	private String bootLineText(int i, Minecraft mc) {
+		switch (i) {
+			case 0:
+				return "> servercon starting...";
+			case 1: {
+				String ip = Tracker.serverIp(mc);
+				return "> target: " + (ip == null ? "singleplayer / local" : ip);
+			}
+			case 2: {
+				String brand = Tracker.brand(mc);
+				return "> software: " + (brand == null ? "unknown" : brand);
+			}
+			case 3: {
+				Integer online = Tracker.playersOnline(mc);
+				Integer max = Tracker.playersMax(mc);
+				return "> players: " + (online == null ? "unknown" : online + (max == null ? "" : " / " + max));
+			}
+			case 4: {
+				Double tps = Tracker.tps();
+				return "> tps: " + (tps == null ? "measuring" : String.format(Locale.ROOT, "%.1f", tps));
+			}
+			case 5:
+				return "> seed: " + (Tracker.seed != null ? "found" : Tracker.seedPending ? "asking the server" : "hidden");
+			case 6:
+				return "> ops: " + (Tracker.ops != null ? Tracker.ops.size() + " found" : Tracker.opsPending ? "asking the server" : "unknown");
+			default:
+				return "> ready.";
+		}
 	}
 
 	// ------------------------------------------------------------------ drawing helpers
@@ -149,6 +209,39 @@ public final class ConsoleScreen extends Screen {
 		return y;
 	}
 
+	private void selectPlayer(String name) {
+		inspectName = name;
+		page = Page.PLAYER;
+		searchActive = false;
+		searchText = "";
+	}
+
+	/** Names you can click to open the player inspector. Returns the new y. */
+	private int playerLinks(GuiGraphicsExtractor g, List<String> names, int x, int y, int right, int bottom, int lh, int mx, int my) {
+		if (names.isEmpty()) {
+			text(g, "(none)", x + 10, y, GRAY);
+			return y + lh;
+		}
+		int cx = x + 10;
+		for (int i = 0; i < names.size(); i++) {
+			final String n = names.get(i);
+			String sep = i < names.size() - 1 ? ", " : "";
+			int w = textWidth(n);
+			if (cx + w > right && cx > x + 10) {
+				cx = x + 10;
+				y += lh;
+				if (y + lh > bottom) {
+					text(g, "...", cx, y, GRAY);
+					return y + lh;
+				}
+			}
+			link(g, n, cx, y, mx, my, WHITE, () -> selectPlayer(n));
+			text(g, sep, cx + w, y, GRAY);
+			cx += w + textWidth(sep);
+		}
+		return y + lh;
+	}
+
 	private static String clock(long millis) {
 		long s = millis / 1000;
 		return String.format(Locale.ROOT, "%02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
@@ -181,6 +274,7 @@ public final class ConsoleScreen extends Screen {
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
 		clicks.clear();
+		overlay.clear();
 		lastMouseX = mouseX;
 		lastMouseY = mouseY;
 		Minecraft mc = Minecraft.getInstance();
@@ -196,6 +290,11 @@ public final class ConsoleScreen extends Screen {
 		int y = top + 8;
 		int lh = textHeight() + 4;
 
+		if (booting) {
+			bootScreen(g, mc, x, y, lh);
+			return;
+		}
+
 		// tabs
 		int tx = x;
 		tx += link(g, "[Info]", tx, y, mouseX, mouseY, page == Page.INFO ? GREEN : WHITE, () -> page = Page.INFO) + 8;
@@ -203,15 +302,187 @@ public final class ConsoleScreen extends Screen {
 			page = Page.PLUGINS;
 			pluginPage = 0;
 		}) + 8;
-		String close = "[Close]";
-		link(g, close, right - 8 - textWidth(close), y, mouseX, mouseY, WHITE, this::onClose);
+		tx += link(g, "[Boot]", tx, y, mouseX, mouseY, GRAY, this::startBoot) + 8;
+		link(g, "[Close]", tx, y, mouseX, mouseY, WHITE, this::onClose);
+
+		// search bar, top right
+		int boxW = 120;
+		int bh = textHeight() + 4;
+		int bx = right - 8 - boxW;
+		int by = y - 2;
+		searchBox(g, bx, by, boxW, bh);
+
 		y += lh * 2;
 
 		if (page == Page.INFO) {
 			infoPage(g, mc, x, y, right - 8, bottom - 6, lh, mouseX, mouseY);
-		} else {
+		} else if (page == Page.PLUGINS) {
 			pluginsPage(g, mc, x, y, right - 8, bottom - 6, lh, mouseX, mouseY);
+		} else {
+			playerPage(g, mc, x, y, lh, mouseX, mouseY);
 		}
+
+		// the dropdown is drawn last so it sits on top of the page
+		if (searchActive) dropdown(g, mc, bx, by + bh + 1, boxW, lh, mouseX, mouseY);
+	}
+
+	private void bootScreen(GuiGraphicsExtractor g, Minecraft mc, int x, int y, int lh) {
+		long now = System.currentTimeMillis();
+		while (bootLine < BOOT_LINES) {
+			if (bootText[bootLine] == null) bootText[bootLine] = bootLineText(bootLine, mc);
+			long dur = bootText[bootLine].length() * CHAR_MS;
+			if (now - bootLineStart >= dur + GAP_MS) {
+				bootLineStart += dur + GAP_MS;
+				bootLine++;
+			} else {
+				break;
+			}
+		}
+		if (bootLine >= BOOT_LINES && now - bootLineStart > 350) {
+			booting = false;
+			return;
+		}
+
+		boolean cursorOn = (now / 400) % 2 == 0;
+		for (int i = 0; i <= Math.min(bootLine, BOOT_LINES - 1); i++) {
+			String full = bootText[i];
+			if (full == null) break;
+			boolean current = i == bootLine;
+			String shown = full;
+			if (current) {
+				int chars = (int) Math.min(full.length(), (now - bootLineStart) / CHAR_MS);
+				shown = full.substring(0, chars);
+			}
+			int color = i == BOOT_LINES - 1 ? GREEN : WHITE;
+			text(g, shown + (current && cursorOn ? "_" : ""), x, y, color);
+			y += lh;
+		}
+		if (bootLine >= BOOT_LINES) {
+			text(g, cursorOn ? "_" : " ", x, y, GREEN);
+		}
+		text(g, "click anywhere to skip", x, this.height - 20 - lh, GRAY);
+	}
+
+	private void searchBox(GuiGraphicsExtractor g, int bx, int by, int w, int h) {
+		searchRect[0] = bx;
+		searchRect[1] = by;
+		searchRect[2] = bx + w;
+		searchRect[3] = by + h;
+		int edge = searchActive ? WHITE : 0xFF777777;
+		g.fill(bx, by, bx + w, by + h, 0xFF111111);
+		g.fill(bx, by, bx + w, by + 1, edge);
+		g.fill(bx, by + h - 1, bx + w, by + h, edge);
+		g.fill(bx, by, bx + 1, by + h, edge);
+		g.fill(bx + w - 1, by, bx + w, by + h, edge);
+
+		String shown;
+		int color;
+		if (searchText.isEmpty() && !searchActive) {
+			shown = "search players";
+			color = GRAY;
+		} else {
+			shown = searchText;
+			// keep the end of the text visible if it is too long
+			while (shown.length() > 1 && textWidth(shown + "_") > w - 8) shown = shown.substring(1);
+			if (searchActive && (System.currentTimeMillis() / 400) % 2 == 0) shown += "_";
+			color = WHITE;
+		}
+		text(g, shown, bx + 4, by + 2, color);
+	}
+
+	private int pingColor(Integer ping) {
+		if (ping == null) return GRAY;
+		return ping < 80 ? GREEN : ping < 200 ? YELLOW : RED;
+	}
+
+	private void dropdown(GuiGraphicsExtractor g, Minecraft mc, int bx, int by, int boxW, int lh, int mx, int my) {
+		String q = searchText.toLowerCase(Locale.ROOT);
+		List<Tracker.PlayerRow> rows = new ArrayList<>();
+		for (Tracker.PlayerRow r : Tracker.onlineRows(mc)) {
+			if (q.isEmpty() || r.name().toLowerCase(Locale.ROOT).contains(q)) rows.add(r);
+		}
+
+		int shownRows = Math.min(rows.size(), 10);
+		int width = boxW;
+		for (int i = 0; i < shownRows; i++) {
+			Tracker.PlayerRow r = rows.get(i);
+			String ping = r.ping() == null ? "" : r.ping() + "ms";
+			width = Math.max(width, textWidth(r.name()) + textWidth(ping) + 24);
+		}
+		int right = bx + boxW;
+		int left = right - width;
+		int lines = Math.max(1, shownRows) + (rows.size() > shownRows ? 1 : 0);
+		int height = lines * lh + 6;
+
+		g.fill(left, by, right, by + height, BLACK);
+		g.fill(left, by, right, by + 1, 0xFF777777);
+		g.fill(left, by + height - 1, right, by + height, 0xFF777777);
+		g.fill(left, by, left + 1, by + height, 0xFF777777);
+		g.fill(right - 1, by, right, by + height, 0xFF777777);
+
+		int y = by + 4;
+		if (rows.isEmpty()) {
+			text(g, Tracker.onlineRows(mc).isEmpty() ? "no players found" : "no match", left + 5, y, GRAY);
+			return;
+		}
+		for (int i = 0; i < shownRows; i++) {
+			final Tracker.PlayerRow r = rows.get(i);
+			int h = textHeight();
+			boolean hover = mx >= left && mx <= right && my >= y - 1 && my <= y + h + 1;
+			text(g, r.name(), left + 5, y, hover ? YELLOW : WHITE);
+			if (r.ping() != null) {
+				String ping = r.ping() + "ms";
+				text(g, ping, right - 5 - textWidth(ping), y, pingColor(r.ping()));
+			}
+			overlay.add(new Click(left, y - 1, right, y + h + 1, () -> selectPlayer(r.name())));
+			y += lh;
+		}
+		if (rows.size() > shownRows) {
+			text(g, "+" + (rows.size() - shownRows) + " more (type to filter)", left + 5, y, GRAY);
+		}
+	}
+
+	private void playerPage(GuiGraphicsExtractor g, Minecraft mc, int x, int y, int lh, int mx, int my) {
+		Tracker.PlayerView v = Tracker.inspect(mc, inspectName);
+		if (v == null) {
+			kv(g, "Player: ", String.valueOf(inspectName), WHITE, x, y);
+			y += lh;
+			text(g, "This player is not online any more.", x, y, RED);
+			y += lh * 2;
+			link(g, "[Back]", x, y, mx, my, WHITE, () -> page = Page.INFO);
+			return;
+		}
+
+		copyRow(g, "Player: ", v.name(), AQUA, "pname", x, y, mx, my);
+		y += lh;
+		if (v.uuid() != null) {
+			copyRow(g, "UUID: ", v.uuid(), GOLD, "puuid", x, y, mx, my);
+			y += lh;
+		}
+		kv(g, "Ping: ", v.ping() == null ? "unknown" : v.ping() + " ms", pingColor(v.ping()), x, y);
+		y += lh;
+		kv(g, "Gamemode: ", v.gamemode() == null ? "unknown" : v.gamemode(), WHITE, x, y);
+		y += lh;
+
+		if (v.pos() != null) {
+			String coords = (long) Math.floor(v.pos()[0]) + " " + (long) Math.floor(v.pos()[1]) + " " + (long) Math.floor(v.pos()[2]);
+			copyRow(g, "Position: ", coords, BLUE, "ppos", x, y, mx, my);
+			y += lh;
+			if (v.distance() != null) {
+				kv(g, "Distance: ", String.format(Locale.ROOT, "%.1f blocks", v.distance()), WHITE, x, y);
+				y += lh;
+			}
+			if (v.direction() != null) {
+				kv(g, "Direction: ", v.direction(), WHITE, x, y);
+				y += lh;
+			}
+		} else {
+			text(g, "Position: not loaded (too far away to see)", x, y, GRAY);
+			y += lh;
+		}
+
+		y += lh;
+		link(g, "[Back]", x, y, mx, my, WHITE, () -> page = Page.INFO);
 	}
 
 	private void infoPage(GuiGraphicsExtractor g, Minecraft mc, int x, int y, int right, int bottom, int lh, int mx, int my) {
@@ -292,7 +563,7 @@ public final class ConsoleScreen extends Screen {
 		link(g, showOnlineNames ? "[less]" : "[more]", x + pw + 8, y, mx, my, GRAY, () -> showOnlineNames = !showOnlineNames);
 		y += lh;
 		if (showOnlineNames) {
-			y = nameList(g, Tracker.onlineNames(mc), x, y, right, bottom, lh, WHITE);
+			y = playerLinks(g, Tracker.onlineNames(mc), x, y, right, bottom, lh, mx, my);
 		}
 
 		// opped players (+ names on click)
@@ -368,6 +639,27 @@ public final class ConsoleScreen extends Screen {
 		// uses the mouse position from the last drawn frame
 		int mx = lastMouseX;
 		int my = lastMouseY;
+
+		if (booting) {
+			booting = false;
+			return true;
+		}
+
+		// the open dropdown is on top of everything else
+		for (Click c : overlay) {
+			if (mx >= c.x1() && mx <= c.x2() && my >= c.y1() && my <= c.y2()) {
+				c.action().run();
+				return true;
+			}
+		}
+
+		// the search bar
+		if (mx >= searchRect[0] && mx <= searchRect[2] && my >= searchRect[1] && my <= searchRect[3]) {
+			searchActive = true;
+			return true;
+		}
+		searchActive = false;
+
 		for (Click c : clicks) {
 			if (mx >= c.x1() && mx <= c.x2() && my >= c.y1() && my <= c.y2()) {
 				c.action().run();
@@ -375,5 +667,51 @@ public final class ConsoleScreen extends Screen {
 			}
 		}
 		return super.mouseClicked(event, doubleClick);
+	}
+
+	@Override
+	public boolean charTyped(CharacterEvent event) {
+		if (searchActive) {
+			Object s = Refl.call(event, "codepointAsString");
+			if (s instanceof String str && !str.isEmpty() && searchText.length() < 24) {
+				searchText += str;
+			}
+			return true;
+		}
+		return super.charTyped(event);
+	}
+
+	@Override
+	public boolean keyPressed(KeyEvent event) {
+		Object k = Refl.call(event, "key");
+		int key = k instanceof Integer i ? i : -1;
+
+		if (booting && key != GLFW.GLFW_KEY_ESCAPE) {
+			booting = false;
+			return true;
+		}
+
+		if (searchActive) {
+			if (key == GLFW.GLFW_KEY_ESCAPE) {
+				searchActive = false;
+				return true;
+			}
+			if (key == GLFW.GLFW_KEY_BACKSPACE) {
+				if (!searchText.isEmpty()) searchText = searchText.substring(0, searchText.length() - 1);
+				return true;
+			}
+			if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
+				String q = searchText.toLowerCase(Locale.ROOT);
+				for (Tracker.PlayerRow r : Tracker.onlineRows(Minecraft.getInstance())) {
+					if (q.isEmpty() || r.name().toLowerCase(Locale.ROOT).contains(q)) {
+						selectPlayer(r.name());
+						break;
+					}
+				}
+				return true;
+			}
+			return true; // while typing, keep the other keys from doing anything
+		}
+		return super.keyPressed(event);
 	}
 }
