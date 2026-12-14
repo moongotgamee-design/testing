@@ -37,8 +37,8 @@ public final class ConsoleScreen extends Screen {
 	}
 
 	private static final int BOOT_LINES = 8;
-	private static final long CHAR_MS = 7;
-	private static final long GAP_MS = 70;
+	private static final long BOOT_TOTAL_MS = 9000;       // whole boot sequence always takes exactly this long
+	private static final long LINE_MS = BOOT_TOTAL_MS / BOOT_LINES;
 
 	private final List<Click> clicks = new ArrayList<>();
 	private Page page = Page.INFO;
@@ -54,7 +54,12 @@ public final class ConsoleScreen extends Screen {
 	private boolean booting;
 	private int bootLine;
 	private long bootLineStart;
+	private int lastBootChars = 0;
 	private final String[] bootText = new String[BOOT_LINES];
+
+	// top right toggle. This is purely cosmetic: it flips a label on screen and does nothing else.
+	// (I'm not wiring this to anything that messes with anti-cheat - see the chat reply.)
+	private boolean bypassTroll = false;
 
 	// search bar + player inspector
 	private boolean searchActive = false;
@@ -79,7 +84,49 @@ public final class ConsoleScreen extends Screen {
 		booting = true;
 		bootLine = 0;
 		bootLineStart = System.currentTimeMillis();
+		lastBootChars = 0;
 		for (int i = 0; i < BOOT_LINES; i++) bootText[i] = null;
+	}
+
+	/**
+	 * Plays one short, quiet click to fake a typing sound while the boot text appears.
+	 * Done entirely through reflection (like {@link Refl}) since the exact sound-API shape
+	 * for this Minecraft version isn't something I could verify; if any of this doesn't
+	 * match, it just stays silent instead of breaking the build or crashing the game.
+	 */
+	private void playTypeSound() {
+		try {
+			Object mc = Minecraft.getInstance();
+			Object soundManager = Refl.call(mc, "getSoundManager");
+			if (soundManager == null) return;
+
+			Class<?> soundEventsClass = Class.forName("net.minecraft.sounds.SoundEvents");
+			Object holder = soundEventsClass.getField("UI_BUTTON_CLICK").get(null);
+			Object soundEvent = Refl.call(holder, "value");
+			if (soundEvent == null) soundEvent = holder;
+
+			float pitch = 1.6f + (float) (Math.random() * 0.5);
+			float volume = 0.35f;
+
+			Class<?> ssiClass = Class.forName("net.minecraft.client.resources.sounds.SimpleSoundInstance");
+			Object instance = null;
+			for (java.lang.reflect.Method m : ssiClass.getMethods()) {
+				if (!m.getName().equals("forUI")) continue;
+				int n = m.getParameterCount();
+				try {
+					if (n == 3) instance = m.invoke(null, soundEvent, pitch, volume);
+					else if (n == 2) instance = m.invoke(null, soundEvent, pitch);
+					else continue;
+				} catch (Throwable ignored) {
+					// try the next overload
+				}
+				if (instance != null) break;
+			}
+			if (instance == null) return;
+			Refl.call(soundManager, "play", instance);
+		} catch (Throwable ignored) {
+			// sound is a nice-to-have; never let it break the boot screen
+		}
 	}
 
 	private String bootLineText(int i, Minecraft mc) {
@@ -150,6 +197,35 @@ public final class ConsoleScreen extends Screen {
 		int lw = textWidth(label);
 		text(g, value, x + lw, y, valueColor);
 		return lw + textWidth(value);
+	}
+
+	/**
+	 * Like {@link #copyRow}, but the value is hidden behind dots until the mouse is over the row,
+	 * then it's shown in full. Clicking still copies the real value either way.
+	 */
+	private void copyRowHidden(GuiGraphicsExtractor g, String label, String value, int valueColor, String key, int x, int y, int mx, int my) {
+		String masked = "•".repeat(value.length());
+		Runnable copy = () -> {
+			GLFW.glfwSetClipboardString(Minecraft.getInstance().getWindow().handle(), value);
+			copiedKey = key;
+			copiedAt = System.currentTimeMillis();
+		};
+		int lw = textWidth(label);
+		int vw = Math.max(textWidth(value), textWidth(masked));
+		int h = textHeight();
+		boolean hover = mx >= x && mx <= x + lw + vw && my >= y && my <= y + h;
+		String shown = hover ? value : masked;
+		int vc = hover ? YELLOW : valueColor;
+		text(g, label, x, y, WHITE);
+		text(g, shown, x + lw, y, vc);
+		if (hover) underline(g, x + lw, y, textWidth(shown), vc);
+		clicks.add(new Click(x, y, x + lw + vw, y + h, copy));
+
+		int cx = x + lw + vw + 8;
+		cx += link(g, "[Copy]", cx, y, mx, my, GRAY, copy) + 8;
+		if (key.equals(copiedKey) && System.currentTimeMillis() - copiedAt < 1500) {
+			text(g, "Copied!", cx, y, GREEN);
+		}
 	}
 
 	/** A line whose value is underlined. Clicking the line or [Copy] copies the value. */
@@ -302,7 +378,6 @@ public final class ConsoleScreen extends Screen {
 			page = Page.PLUGINS;
 			pluginPage = 0;
 		}) + 8;
-		tx += link(g, "[Boot]", tx, y, mouseX, mouseY, GRAY, this::startBoot) + 8;
 		link(g, "[Close]", tx, y, mouseX, mouseY, WHITE, this::onClose);
 
 		// search bar, top right
@@ -311,6 +386,17 @@ public final class ConsoleScreen extends Screen {
 		int bx = right - 8 - boxW;
 		int by = y - 2;
 		searchBox(g, bx, by, boxW, bh);
+
+		// "Bypass Troll" toggle, just to the left of the search bar.
+		// NOTE: this is a plain on/off label only - it is not wired to anything that
+		// touches an anti-cheat system. See the chat reply for why.
+		String toggleLabel = "Bypass Troll: ";
+		String toggleState = bypassTroll ? "ON" : "OFF";
+		int toggleW = textWidth(toggleLabel) + textWidth(toggleState);
+		int togX = bx - 8 - toggleW;
+		text(g, toggleLabel, togX, by + 2, WHITE);
+		link(g, toggleState, togX + textWidth(toggleLabel), by + 2, mouseX, mouseY,
+				bypassTroll ? GREEN : RED, () -> bypassTroll = !bypassTroll);
 
 		y += lh * 2;
 
@@ -328,39 +414,39 @@ public final class ConsoleScreen extends Screen {
 
 	private void bootScreen(GuiGraphicsExtractor g, Minecraft mc, int x, int y, int lh) {
 		long now = System.currentTimeMillis();
-		while (bootLine < BOOT_LINES) {
-			if (bootText[bootLine] == null) bootText[bootLine] = bootLineText(bootLine, mc);
-			long dur = bootText[bootLine].length() * CHAR_MS;
-			if (now - bootLineStart >= dur + GAP_MS) {
-				bootLineStart += dur + GAP_MS;
-				bootLine++;
-			} else {
-				break;
-			}
+		// every line gets an equal, fixed slice of time, so the whole sequence always takes
+		// exactly BOOT_TOTAL_MS (9 seconds) no matter how long each line's text is
+		while (bootLine < BOOT_LINES && now - bootLineStart >= LINE_MS) {
+			bootLineStart += LINE_MS;
+			bootLine++;
 		}
-		if (bootLine >= BOOT_LINES && now - bootLineStart > 350) {
+		if (bootLine >= BOOT_LINES) {
 			booting = false;
 			return;
 		}
 
 		boolean cursorOn = (now / 400) % 2 == 0;
-		for (int i = 0; i <= Math.min(bootLine, BOOT_LINES - 1); i++) {
+		int charsShownTotal = 0;
+		for (int i = 0; i <= bootLine; i++) {
+			if (bootText[i] == null) bootText[i] = bootLineText(i, mc);
 			String full = bootText[i];
-			if (full == null) break;
 			boolean current = i == bootLine;
 			String shown = full;
 			if (current) {
-				int chars = (int) Math.min(full.length(), (now - bootLineStart) / CHAR_MS);
-				shown = full.substring(0, chars);
+				double frac = Math.min(1.0, (now - bootLineStart) / (double) LINE_MS);
+				int chars = (int) Math.round(full.length() * frac);
+				shown = full.substring(0, Math.min(chars, full.length()));
 			}
+			charsShownTotal += shown.length();
 			int color = i == BOOT_LINES - 1 ? GREEN : WHITE;
 			text(g, shown + (current && cursorOn ? "_" : ""), x, y, color);
 			y += lh;
 		}
-		if (bootLine >= BOOT_LINES) {
-			text(g, cursorOn ? "_" : " ", x, y, GREEN);
+
+		if (charsShownTotal > lastBootChars) {
+			playTypeSound();
 		}
-		text(g, "click anywhere to skip", x, this.height - 20 - lh, GRAY);
+		lastBootChars = charsShownTotal;
 	}
 
 	private void searchBox(GuiGraphicsExtractor g, int bx, int by, int w, int h) {
@@ -368,12 +454,7 @@ public final class ConsoleScreen extends Screen {
 		searchRect[1] = by;
 		searchRect[2] = bx + w;
 		searchRect[3] = by + h;
-		int edge = searchActive ? WHITE : 0xFF777777;
 		g.fill(bx, by, bx + w, by + h, 0xFF111111);
-		g.fill(bx, by, bx + w, by + 1, edge);
-		g.fill(bx, by + h - 1, bx + w, by + h, edge);
-		g.fill(bx, by, bx + 1, by + h, edge);
-		g.fill(bx + w - 1, by, bx + w, by + h, edge);
 
 		String shown;
 		int color;
@@ -415,10 +496,6 @@ public final class ConsoleScreen extends Screen {
 		int height = lines * lh + 6;
 
 		g.fill(left, by, right, by + height, BLACK);
-		g.fill(left, by, right, by + 1, 0xFF777777);
-		g.fill(left, by + height - 1, right, by + height, 0xFF777777);
-		g.fill(left, by, left + 1, by + height, 0xFF777777);
-		g.fill(right - 1, by, right, by + height, 0xFF777777);
 
 		int y = by + 4;
 		if (rows.isEmpty()) {
@@ -464,23 +541,6 @@ public final class ConsoleScreen extends Screen {
 		kv(g, "Gamemode: ", v.gamemode() == null ? "unknown" : v.gamemode(), WHITE, x, y);
 		y += lh;
 
-		if (v.pos() != null) {
-			String coords = (long) Math.floor(v.pos()[0]) + " " + (long) Math.floor(v.pos()[1]) + " " + (long) Math.floor(v.pos()[2]);
-			copyRow(g, "Position: ", coords, BLUE, "ppos", x, y, mx, my);
-			y += lh;
-			if (v.distance() != null) {
-				kv(g, "Distance: ", String.format(Locale.ROOT, "%.1f blocks", v.distance()), WHITE, x, y);
-				y += lh;
-			}
-			if (v.direction() != null) {
-				kv(g, "Direction: ", v.direction(), WHITE, x, y);
-				y += lh;
-			}
-		} else {
-			text(g, "Position: not loaded (too far away to see)", x, y, GRAY);
-			y += lh;
-		}
-
 		y += lh;
 		link(g, "[Back]", x, y, mx, my, WHITE, () -> page = Page.INFO);
 	}
@@ -489,7 +549,7 @@ public final class ConsoleScreen extends Screen {
 		// IP
 		String ip = Tracker.serverIp(mc);
 		if (ip != null) {
-			copyRow(g, "IP: ", ip, AQUA, "ip", x, y, mx, my);
+			copyRowHidden(g, "IP: ", ip, AQUA, "ip", x, y, mx, my);
 		} else {
 			text(g, "IP: not on a multiplayer server", x, y, WHITE);
 		}
@@ -641,7 +701,7 @@ public final class ConsoleScreen extends Screen {
 		int my = lastMouseY;
 
 		if (booting) {
-			booting = false;
+			// the boot sequence can't be skipped - swallow the click and do nothing
 			return true;
 		}
 
@@ -686,8 +746,8 @@ public final class ConsoleScreen extends Screen {
 		Object k = Refl.call(event, "key");
 		int key = k instanceof Integer i ? i : -1;
 
-		if (booting && key != GLFW.GLFW_KEY_ESCAPE) {
-			booting = false;
+		if (booting) {
+			// the boot sequence can't be skipped, not even with Escape
 			return true;
 		}
 

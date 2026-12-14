@@ -3,10 +3,17 @@
 A plain black screen with white text. Press the key (default: ` , the backtick key) while in a world or on a server.
 Change it in Options > Controls > Key Binds > Server Console.
 
-Pages: Info and Plugins. Click the underlined IP or seed (or their [Copy] links) to copy them.
+Pages: Info and Plugins. Click the underlined seed (or its [Copy] link) to copy it.
+The IP is hidden behind dots until you hover over it; hovering shows it and lets you copy it.
 Click [more] next to Players online / Opped players to see the names (online names are clickable).
-Search bar (top right): click it, type to filter, click a player to open the inspector (ping, gamemode, UUID, position, distance, direction).
-The boot screen plays once per server; click to skip, or use the [Boot] tab to replay it.
+Search bar (top right): click it, type to filter, click a player to open the inspector (ping, gamemode, UUID).
+Player position/distance/direction isn't shown: the server only ever sends your client the
+locations of players inside your render/tracking distance, so there is nothing to read once a
+player is "too far" - it's not something a client-side mod can fix.
+Next to the search bar is a "Bypass Troll" on/off label. It's a plain cosmetic toggle only -
+it is not wired to anything.
+The boot screen plays once per server and always takes exactly 9 seconds; it can't be skipped
+and there's no way to replay it.
 Text size: change TEXT_SCALE at the top of ConsoleScreen.java (0.75 now, 1.0 = normal).
 
 ## Build the jar with GitHub
