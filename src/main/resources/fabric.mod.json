@@ -1,23 +1,20 @@
 {
-	"schemaVersion": 1,
-	"id": "servercon",
-	"version": "${version}",
-	"name": "Server Console",
-	"description": "A simple black console screen with info about the server you are on.",
-	"authors": [
-		"you"
-	],
-	"license": "MIT",
-	"environment": "client",
-	"entrypoints": {
-		"client": [
-			"com.servercon.client.ServerConClient"
-		]
-	},
-	"depends": {
-		"fabricloader": ">=0.20.1",
-		"minecraft": "~26.2",
-		"java": ">=25",
-		"fabric-api": "*"
-	}
+  "schemaVersion": 1,
+  "id": "smoothpearl",
+  "version": "${version}",
+  "name": "Smooth Pearl",
+  "description": "Ender pearl teleports glide the camera to the landing spot instead of snapping. Nothing else is changed.",
+  "authors": [],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.smoothpearl.SmoothPearlClient"]
+  },
+  "mixins": ["smoothpearl.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.19.1",
+    "minecraft": ">=26.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
 }
